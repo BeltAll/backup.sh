@@ -3,6 +3,8 @@
 # Global variables
 is_external=0
 is_restore=0
+is_ext_source=0
+is_ext_destination=0
 source_storage_margin=10
 
 # Configuration
@@ -15,10 +17,10 @@ giveBasicError() {
 }
 
 showHelp() {
-   echo "Usage [backup]: backup [SOURCE] [DESTINATION]";
-   echo "Usage [restore]: backup -r [SOURCE] [DESTINATION]";
-   echo "Usage (wip)[push]: backup -e user@server:[SOURCE] [DESTINATION]"
-   echo "Usage (wip)[pull]: backup -er [SOURCE] user@server:[DESTINATION]"
+   echo "Usage: backup [SOURCE] [DESTINATION]";
+   echo "Usage: backup -r [SOURCE] [DESTINATION]";
+   echo "Usage(wip): backup -e user@server:[SOURCE] [DESTINATION]"
+   echo "Usage(wip): backup -er [SOURCE] user@server:[DESTINATION]"
    exit 0;
 }
 
@@ -91,6 +93,7 @@ checkArguments() {
       if [[ "$1" == *:* ]] && [[ "$2" == *:* ]]; then
          giveBasicError "Cannot transfer between two external hosts"
       elif [[ "$1" == *:* ]]; then
+         is_ext_source=1
          ext_source="$1"
          destination="$2"
          source="${ext_source#*:}"
@@ -104,6 +107,7 @@ checkArguments() {
             giveBasicError "External source not readable"
          fi
       elif [[ "$2" == *:* ]]; then
+         is_ext_destination=1
          ext_destination="$2"
          source="$1"
          destination="${ext_destination#*:}"
@@ -149,12 +153,29 @@ checkAvailableStorage() {
 }
 
 checkCurrentMount() {
-   destination_mnt=$(findmnt -nT "$destination" -o UUID)
-   source_mnt=$(findmnt -nT "$source" -o UUID)
-   if [[ "$destination_mnt" == "$source_mnt" ]] ; then # if destination is not on root disk, check if mnt is connected
-      giveBasicError "destination is not located on ext disk or ext disk is not connected"
-   elif [[ -z "$destination_mnt" ]] || [[ -z "$source_mnt" ]]; then
+   if [[ "$is_external" -eq 0 ]]; then
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+   elif [[ "$is_ext_source" -eq 1 ]]; then
+      source_mnt=$(ssh -q "$host" "findmnt -nT \"$source\" -o UUID")
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      root_mnt=$(findmnt -nT / -o UUID)
+      if [[ -z "$root_mnt" ]]; then
+         giveBasicError "findmnt for root failed"
+      fi
+      if [[ "$destination_mnt" == "$root_mnt" ]]; then
+         giveBasicError "External Disk not mounted or writing to root"
+      fi
+   elif [[ "$is_ext_destination" -eq 1 ]]; then
+      destination_mnt=$(ssh -q "$host" "findmnt -nT \"$destination\" -o UUID")
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+   else
+      giveBasicError "Problem finding mounting method"
+   fi
+   if [[ -z "$destination_mnt" ]] || [[ -z "$source_mnt" ]]; then
       giveBasicError "Error trying to gather UUID of Source or Destination"
+   elif [[ "$destination_mnt" == "$source_mnt" ]] ; then # if destination is not on root disk, check if mnt is connected
+      giveBasicError "destination is not located on ext disk or ext disk is not connected"
    fi
    selected_destination_mnt=$destination_mnt
    selected_source_mnt=$source_mnt
