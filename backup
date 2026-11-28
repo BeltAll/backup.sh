@@ -94,7 +94,7 @@ checkArguments() {
          ext_source="$1"
          destination="$2"
          source="${ext_source#*:}"
-         host="${ext_source%%*:}"
+         host="${ext_source%%:*}"
          test -d "$destination" || giveBasicError "destination does not exist"
          test -w "$destination" || giveBasicError "destination is not writable"
          if ! ssh -q "$host" "test -e '$source'"; then
@@ -107,7 +107,7 @@ checkArguments() {
          ext_destination="$2"
          source="$1"
          destination="${ext_destination#*:}"
-         host="${ext_destination%%*:}"
+         host="${ext_destination%%:*}"
          test -e "$source" || giveBasicError "source does not exist"
          test -r "$source" || giveBasicError "source is not readable"
          if ! ssh -q "$host" "test -d '$destination'"; then
