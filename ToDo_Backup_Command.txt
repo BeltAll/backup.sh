@@ -18,6 +18,9 @@ c - not checked or tested yet
 [x] rsync trailing /
 [x] mountpoint handling
 [c] check if source is mounted, check if destination is mounted
+[c] rsync pull from external server
+[c] rsync push to external server
+[] make remote destinations with quotes possible
 [] Logging and error handling
 
 -- practicality
