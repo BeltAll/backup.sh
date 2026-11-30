@@ -3,6 +3,8 @@
 # Global variables
 is_external=0
 is_restore=0
+is_ext_source=0
+is_ext_destination=0
 source_storage_margin=10
 
 # Configuration
@@ -16,7 +18,9 @@ giveBasicError() {
 
 showHelp() {
    echo "Usage: backup [SOURCE] [DESTINATION]";
-   echo "Usage: backup -e user@server:[SOURCE] [DESTINATION]"
+   echo "Usage: backup -r [SOURCE] [DESTINATION]";
+   echo "Usage(wip): backup -e user@server:[SOURCE] [DESTINATION]"
+   echo "Usage(wip): backup -er [SOURCE] user@server:[DESTINATION]"
    exit 0;
 }
 
@@ -72,56 +76,111 @@ checkFlag() {
 
 checkArguments() {
    shift "$((OPTIND - 1))"
-   if [[ "$#" == 0 ]]; then
+   if [[ "$#" -eq 0 ]]; then
       showHelp
    fi
-   if [[ $# != 2 ]]; then
+   if [[ $# -ne 2 ]]; then
       giveBasicError "wrong amount of arguments"
    fi
-   source="$1"
-   destination="$2"
-   test -e "$source" || giveBasicError "source does not exist"
-   test -d "$destination" || giveBasicError "destination does not exist"
-   test -r "$source" || giveBasicError "source is not readable"
-   test -w "$destination" || giveBasicError "destination is not writable"
-}
-
-checkAvailableStorage() {
-   source_approximate_size=$(du -sB1 "$source" | cut -f1)
-   local du_check=$?
-   if [[ $du_check -ne 0 ]]; then
-      giveBasicError "error checking approximate filesize. code: $du_check"
-   fi
-   required_storage=$(( source_approximate_size * (100 + source_storage_margin) / 100 ))
-   destination_available_storage=$(df --output=avail --block-size=1 "$destination" | tail -n 1)
-   local df_storage_check=$?
-   destination_storage_in_use=$(df --output=pcent "$destination" | tail -n 1 | tr -d %)
-   local df_percent_error=$?
-   if [[ "$df_percent_error" -eq 0 ]]; then
-      if [[ $destination_storage_in_use -ge 95 ]]; then
-         echo "WARNING: destination used space at $destination_storage_in_use %"
-      fi
+   if [[ "$is_external" == 0 ]]; then
+      source="$1"
+      destination="$2"
+      test -e "$source" || giveBasicError "source does not exist"
+      test -d "$destination" || giveBasicError "destination does not exist"
+      test -r "$source" || giveBasicError "source is not readable"
+      test -w "$destination" || giveBasicError "destination is not writable"
    else
-      giveBasicError "error checking storage percentage used"
-   fi
-   if ! [[ "$destination_available_storage" ]] || [[ $df_storage_check -ne 0 ]]; then
-      giveBasicError "error finding available space of destination"
-   fi
-   if (( required_storage > destination_available_storage )); then
-      giveBasicError "not enough storage space at destination"
+      if [[ "$1" == *:* ]] && [[ "$2" == *:* ]]; then
+         giveBasicError "Cannot transfer between two external hosts"
+      elif [[ "$1" == *:* ]]; then
+         is_ext_source=1
+         ext_source="$1"
+         destination="$2"
+         source="${ext_source#*:}"
+         host="${ext_source%%:*}"
+         test -d "$destination" || giveBasicError "destination does not exist"
+         test -w "$destination" || giveBasicError "destination is not writable"
+         if ! ssh -q "$host" "test -e '$source'"; then
+            giveBasicError "External source error"
+         fi
+         if ! ssh -q "$host" "test -r '$source'"; then
+            giveBasicError "External source not readable"
+         fi
+      elif [[ "$2" == *:* ]]; then
+         is_ext_destination=1
+         ext_destination="$2"
+         source="$1"
+         destination="${ext_destination#*:}"
+         host="${ext_destination%%:*}"
+         test -e "$source" || giveBasicError "source does not exist"
+         test -r "$source" || giveBasicError "source is not readable"
+         if ! ssh -q "$host" "test -d '$destination'"; then
+            giveBasicError "External destination error"
+         fi
+         if ! ssh -q "$host" "test -w '$destination'"; then
+            giveBasicError "External destination not writable"
+         fi
+      else
+         giveBasicError "Error, no external host provided"
+      fi
    fi
 }
 
 checkCurrentMount() {
-   destination_mnt=$(findmnt -nT "$destination" -o UUID)
-   source_mnt=$(findmnt -nT "$source" -o UUID)
-   if [[ "$destination_mnt" == "$source_mnt" ]] ; then # if destination is not on root disk, check if mnt is connected
-      giveBasicError "destination is not located on ext disk or ext disk is not connected"
-   elif [[ -z "$destination_mnt" ]] || [[ -z "$source_mnt" ]]; then
+   if [[ "$is_external" -eq 0 ]]; then
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+   elif [[ "$is_ext_source" -eq 1 ]]; then
+      source_mnt=$(ssh -q "$host" "findmnt -nT \"$source\" -o UUID")
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      root_mnt=$(findmnt -nT / -o UUID)
+      if [[ -z "$root_mnt" ]]; then
+         giveBasicError "findmnt for root failed"
+      fi
+      if [[ "$destination_mnt" == "$root_mnt" ]]; then
+         giveBasicError "External Disk not mounted or writing to root"
+      fi
+   elif [[ "$is_ext_destination" -eq 1 ]]; then
+      destination_mnt=$(ssh -q "$host" "findmnt -nT \"$destination\" -o UUID")
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+   else
+      giveBasicError "Problem finding mounting method"
+   fi
+   if [[ -z "$destination_mnt" ]] || [[ -z "$source_mnt" ]]; then
       giveBasicError "Error trying to gather UUID of Source or Destination"
+   elif [[ "$destination_mnt" == "$source_mnt" ]] ; then # if destination is not on root disk, check if mnt is connected
+      giveBasicError "destination is not located on ext disk or ext disk is not connected"
    fi
    selected_destination_mnt=$destination_mnt
    selected_source_mnt=$source_mnt
+}
+
+checkAvailableStorage() {
+   if [[ "$is_external" -eq 0 ]]; then
+      source_approximate_size=$(du -sB1 "$source" | cut -f1)
+      local du_check=$?
+      if [[ $du_check -ne 0 ]]; then
+         giveBasicError "error checking approximate filesize. code: $du_check"
+      fi
+      required_storage=$(( source_approximate_size * (100 + source_storage_margin) / 100 ))
+      destination_available_storage=$(df --output=avail --block-size=1 "$destination" | tail -n 1)
+      local df_storage_check=$?
+      destination_storage_in_use=$(df --output=pcent "$destination" | tail -n 1 | tr -d %)
+      local df_percent_error=$?
+      if [[ "$df_percent_error" -eq 0 ]]; then
+         if [[ $destination_storage_in_use -ge 95 ]]; then
+            echo "WARNING: destination used space at $destination_storage_in_use %"
+         fi
+      else
+         giveBasicError "error checking storage percentage used"
+      fi
+      if ! [[ "$destination_available_storage" ]] || [[ $df_storage_check -ne 0 ]]; then
+         giveBasicError "error finding available space of destination"
+      fi
+      if (( required_storage > destination_available_storage )); then
+         giveBasicError "not enough storage space at destination"
+      fi
+   fi
 }
 
 createBackupDirectory() {
