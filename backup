@@ -156,28 +156,30 @@ checkCurrentMount() {
 }
 
 checkAvailableStorage() {
-   source_approximate_size=$(du -sB1 "$source" | cut -f1)
-   local du_check=$?
-   if [[ $du_check -ne 0 ]]; then
-      giveBasicError "error checking approximate filesize. code: $du_check"
-   fi
-   required_storage=$(( source_approximate_size * (100 + source_storage_margin) / 100 ))
-   destination_available_storage=$(df --output=avail --block-size=1 "$destination" | tail -n 1)
-   local df_storage_check=$?
-   destination_storage_in_use=$(df --output=pcent "$destination" | tail -n 1 | tr -d %)
-   local df_percent_error=$?
-   if [[ "$df_percent_error" -eq 0 ]]; then
-      if [[ $destination_storage_in_use -ge 95 ]]; then
-         echo "WARNING: destination used space at $destination_storage_in_use %"
+   if [[ "$is_external" -eq 0 ]]; then
+      source_approximate_size=$(du -sB1 "$source" | cut -f1)
+      local du_check=$?
+      if [[ $du_check -ne 0 ]]; then
+         giveBasicError "error checking approximate filesize. code: $du_check"
       fi
-   else
-      giveBasicError "error checking storage percentage used"
-   fi
-   if ! [[ "$destination_available_storage" ]] || [[ $df_storage_check -ne 0 ]]; then
-      giveBasicError "error finding available space of destination"
-   fi
-   if (( required_storage > destination_available_storage )); then
-      giveBasicError "not enough storage space at destination"
+      required_storage=$(( source_approximate_size * (100 + source_storage_margin) / 100 ))
+      destination_available_storage=$(df --output=avail --block-size=1 "$destination" | tail -n 1)
+      local df_storage_check=$?
+      destination_storage_in_use=$(df --output=pcent "$destination" | tail -n 1 | tr -d %)
+      local df_percent_error=$?
+      if [[ "$df_percent_error" -eq 0 ]]; then
+         if [[ $destination_storage_in_use -ge 95 ]]; then
+            echo "WARNING: destination used space at $destination_storage_in_use %"
+         fi
+      else
+         giveBasicError "error checking storage percentage used"
+      fi
+      if ! [[ "$destination_available_storage" ]] || [[ $df_storage_check -ne 0 ]]; then
+         giveBasicError "error finding available space of destination"
+      fi
+      if (( required_storage > destination_available_storage )); then
+         giveBasicError "not enough storage space at destination"
+      fi
    fi
 }
 

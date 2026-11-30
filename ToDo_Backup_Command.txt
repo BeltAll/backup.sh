@@ -20,6 +20,7 @@ c - not checked or tested yet
 [c] check if source is mounted, check if destination is mounted
 [c] rsync pull from external server
 [c] rsync push to external server
+[] fix file size checking for external server
 [] make remote destinations with quotes possible
 [] Logging and error handling
 
