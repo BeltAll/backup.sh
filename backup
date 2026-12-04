@@ -1,0 +1,264 @@
+#!/bin/bash
+
+# Global variables
+is_external=0
+is_restore=0
+is_ext_source=0
+is_ext_destination=0
+source_storage_margin=10
+
+# Configuration
+set -o pipefail
+
+# Helper functions
+giveBasicError() {
+   echo "$1"
+   exit 1
+}
+
+showHelp() {
+   echo "Usage: backup [SOURCE] [DESTINATION]";
+   echo "Usage: backup -r [SOURCE] [DESTINATION]";
+   echo "Usage(wip): backup -e user@server:[SOURCE] [DESTINATION]"
+   echo "Usage(wip): backup -er [SOURCE] user@server:[DESTINATION]"
+   exit 0;
+}
+
+checkMountStatus() {
+   while true; do
+      sleep 5
+      error_code=0
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      destination_mnt_error=$?
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+      source_mnt_error=$?
+      if [[ "$destination_mnt" != "$selected_destination_mnt" ]] || [[ "$destination_mnt_error" != 0 ]]; then
+         error_code="destination mount changed during backup"
+      elif [[ "$source_mnt" != "$selected_source_mnt" ]] || [[ "$source_mnt_error" != 0 ]]; then
+         error_code="destination mount changed during backup"
+      fi
+      if [[ "$error_code" != 0 ]]; then
+         if  [[ -v rsync_pid ]]; then
+            if kill -0 "$rsync_pid" 2>/dev/null; then
+               kill "$rsync_pid"
+            fi
+         fi
+         giveBasicError "$error_code"
+      fi
+   done
+}
+
+doCleanUp() {
+   if  [[ -v rsync_pid ]]; then
+      if kill -0 "$rsync_pid" 2>/dev/null; then
+         kill "$rsync_pid"
+      fi
+   fi
+   if [[ -v mount_status_pid ]]; then
+      if kill -0 "$mount_status_pid" 2>/dev/null; then
+         kill "$mount_status_pid"
+      fi
+   fi
+}
+
+# Main functions
+checkFlag() {
+   OPTIND=1
+   while getopts "ehr" flag; do
+      case "$flag" in
+         e) is_external=1 ;;
+         h) showHelp ;;
+         r) is_restore=1 ;;
+         *) giveBasicError "invalid flag" ;;
+      esac
+   done
+}
+
+checkArguments() {
+   shift "$((OPTIND - 1))"
+   if [[ "$#" -eq 0 ]]; then
+      showHelp
+   fi
+   if [[ $# -ne 2 ]]; then
+      giveBasicError "wrong amount of arguments"
+   fi
+   if [[ "$is_external" == 0 ]]; then
+      source="$1"
+      destination="$2"
+      test -e "$source" || giveBasicError "source does not exist"
+      test -d "$destination" || giveBasicError "destination does not exist"
+      test -r "$source" || giveBasicError "source is not readable"
+      test -w "$destination" || giveBasicError "destination is not writable"
+   else
+      if [[ "$1" == *:* ]] && [[ "$2" == *:* ]]; then
+         giveBasicError "Cannot transfer between two external hosts"
+      elif [[ "$1" == *:* ]]; then
+         is_ext_source=1
+         ext_source="$1"
+         destination="$2"
+         source="${ext_source#*:}"
+         host="${ext_source%%:*}"
+         test -d "$destination" || giveBasicError "destination does not exist"
+         test -w "$destination" || giveBasicError "destination is not writable"
+         if ! ssh -q "$host" "test -e '$source'"; then
+            giveBasicError "External source error"
+         fi
+         if ! ssh -q "$host" "test -r '$source'"; then
+            giveBasicError "External source not readable"
+         fi
+      elif [[ "$2" == *:* ]]; then
+         is_ext_destination=1
+         ext_destination="$2"
+         source="$1"
+         destination="${ext_destination#*:}"
+         host="${ext_destination%%:*}"
+         test -e "$source" || giveBasicError "source does not exist"
+         test -r "$source" || giveBasicError "source is not readable"
+         if ! ssh -q "$host" "test -d '$destination'"; then
+            giveBasicError "External destination error"
+         fi
+         if ! ssh -q "$host" "test -w '$destination'"; then
+            giveBasicError "External destination not writable"
+         fi
+      else
+         giveBasicError "Error, no external host provided"
+      fi
+   fi
+}
+
+checkCurrentMount() {
+   if [[ "$is_external" -eq 0 ]]; then
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+   elif [[ "$is_ext_source" -eq 1 ]]; then
+      source_mnt=$(ssh -q "$host" "findmnt -nT \"$source\" -o UUID")
+      destination_mnt=$(findmnt -nT "$destination" -o UUID)
+      root_mnt=$(findmnt -nT / -o UUID)
+      if [[ -z "$root_mnt" ]]; then
+         giveBasicError "findmnt for root failed"
+      fi
+      if [[ "$destination_mnt" == "$root_mnt" ]]; then
+         giveBasicError "External Disk not mounted or writing to root"
+      fi
+   elif [[ "$is_ext_destination" -eq 1 ]]; then
+      destination_mnt=$(ssh -q "$host" "findmnt -nT \"$destination\" -o UUID")
+      source_mnt=$(findmnt -nT "$source" -o UUID)
+   else
+      giveBasicError "Problem finding mounting method"
+   fi
+   if [[ -z "$destination_mnt" ]] || [[ -z "$source_mnt" ]]; then
+      giveBasicError "Error trying to gather UUID of Source or Destination"
+   elif [[ "$destination_mnt" == "$source_mnt" ]] ; then # if destination is not on root disk, check if mnt is connected
+      giveBasicError "destination is not located on ext disk or ext disk is not connected"
+   fi
+   selected_destination_mnt=$destination_mnt
+   selected_source_mnt=$source_mnt
+}
+
+checkAvailableStorage() {
+   if [[ "$is_ext_source" -eq 1 ]]; then
+      source_approximate_size=$(ssh -q "$host" "du -sB1 '$source'" | cut -f1)
+      local du_check=$?
+   else
+      source_approximate_size=$(du -sB1 "$source" | cut -f1)
+      local du_check=$?
+   fi
+   if [[ $du_check -ne 0 ]]; then
+      giveBasicError "error checking approximate filesize. code: $du_check"
+   fi
+   required_storage=$(( source_approximate_size * (100 + source_storage_margin) / 100 ))
+   if [[ "$is_ext_destination" -eq 1 ]]; then
+      destination_available_storage=$(ssh -q "$host" "df --output=avail --block-size=1 '$destination' | tail -n 1")
+      local df_storage_check=$?
+      destination_storage_in_use=$(ssh -q "$host" "df --output=pcent '$destination' | tail -n 1 | tr -d %")
+      local df_percent_error=$?
+   else
+      destination_available_storage=$(df --output=avail --block-size=1 "$destination" | tail -n 1)
+      local df_storage_check=$?
+      destination_storage_in_use=$(df --output=pcent "$destination" | tail -n 1 | tr -d %)
+      local df_percent_error=$?
+   fi
+   if [[ "$df_percent_error" -ne 0 ]]; then
+      giveBasicError "error checking storage percentage used"
+   fi
+   if [[ "$destination_storage_in_use" -ge 95 ]]; then
+      echo "WARNING: destination used space at $destination_storage_in_use %"
+   fi
+   if ! [[ "$destination_available_storage" ]] || [[ $df_storage_check -ne 0 ]]; then
+      giveBasicError "error finding available space of destination"
+   fi
+   if (( "$required_storage" > "$destination_available_storage" )); then
+      giveBasicError "not enough storage space at destination"
+   fi
+}
+
+createBackupDirectory() {
+   backup_dir_name="$(date +%Y-%m-%d_%H-%M-%S)"
+   backup_dir="$destination"/"$backup_dir_name"
+   if ! mkdir "$backup_dir"; then
+      giveBasicError "problem creating backup directory"
+   fi
+}
+
+doBackup() {
+   checkMountStatus &
+   mount_status_pid=$!
+   if [[ "$is_restore" -eq 1 ]]; then
+      if [[ "$is_external" -eq 1 ]]; then
+         backup_dir="$ext_destination"
+      else
+         backup_dir="$destination"
+      fi
+   fi
+   if [[ "$is_external" == 1 ]]; then
+      error_code="external backup failed"
+      if [[ "$is_ext_source" -eq 1 ]]; then
+         if ssh -q "$host" "test -f '$source'"; then
+            rsync -ah -e ssh "$ext_source" "$backup_dir" &
+         else
+            rsync -ah -e ssh "$ext_source/" "$backup_dir" &
+         fi
+      else
+         rsync -ah -e ssh "$source" "$backup_dir" &
+      fi
+   else
+      error_code="backup failed"
+      if [[ -f "$source" ]]; then
+         rsync -ah "$source" "$backup_dir" &
+      else
+         rsync -ah "$source/" "$backup_dir" &
+      fi
+   fi
+   rsync_pid=$!
+   wait "$rsync_pid"
+   rsync_error="$?" 
+   if kill -0 "$mount_status_pid" 2>/dev/null; then
+      kill "$mount_status_pid"
+      wait "$mount_status_pid" 2>/dev/null
+      destination_mount_error=0
+   else
+      wait "$mount_status_pid"
+      destination_mount_error=$?
+   fi
+   if [[ "$destination_mount_error" != 0 ]]; then
+      giveBasicError "$error_code mount error code: $destination_mount_error"
+   fi
+   if [[ "$rsync_error" != 0 ]]; then
+      giveBasicError "$error_code rsync error code: $rsync_error"
+   fi
+}
+
+main() {
+   checkFlag "$@"
+   checkArguments "$@"
+   checkCurrentMount
+   checkAvailableStorage
+   if [[ "$is_restore" -ne 1 ]]; then
+      createBackupDirectory
+   fi
+   doBackup
+}
+
+trap 'doCleanUp' EXIT
+
+main "$@"
