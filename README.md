@@ -1,6 +1,5 @@
 # WIP
 
-External flag (-e) currently skips checking for available storage space
 Verbose flag (-v) not implemented yet
 
 # Setup
